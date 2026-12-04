@@ -8,10 +8,17 @@
 
 import {computed, Signal, untracked, WritableSignal} from '@angular/core';
 import {SIGNAL} from '@angular/core/primitives/signals';
+import {keyNotifierOf, writeChangesStructure} from './key_notifier';
 import {isArray} from './type_guards';
 
 /**
  * Creates a writable signal for a specific property on a source writeable signal.
+ *
+ * The signal reads the property through a per-property version signal of the source's
+ * {@link KeyNotifier}, not through the source itself. A write that goes through one property
+ * therefore wakes only the readers of that property, instead of the readers of every property of
+ * the source. See `KeyNotifier` for what happens to writes that do not go through a property.
+ *
  * @param source A writeable signal to derive from
  * @param prop A signal of a property key of the source value
  * @returns A writeable signal for the given property of the source value.
@@ -22,15 +29,30 @@ export function deepSignal<S, K extends keyof S>(
   source: WritableSignal<S>,
   prop: Signal<K>,
 ): WritableSignal<S[K]> {
+  const notifier = keyNotifierOf(source);
   // Memoize the property.
-  const read = computed(() => source()[prop()]) as WritableSignal<S[K]>;
+  const read = computed(() => {
+    const key = prop();
+    notifier.subscribe();
+    notifier.versionOf(key)();
+    return untracked(source)[key];
+  }) as WritableSignal<S[K]>;
 
   read[SIGNAL] = source[SIGNAL];
   read.set = (value: S[K]) => {
     if (Object.is(untracked(read), value)) {
       return;
     }
-    source.update((current) => valueForWrite(current, value, prop()) as S);
+    const key = prop();
+    const before = untracked(source);
+    let expected: S | undefined;
+    notifier.writeKey(key, writeChangesStructure(before, key, value), () =>
+      source.update((current) => (expected = valueForWrite(current, value, key) as S)),
+    );
+    const after = untracked(source);
+    if (after !== expected) {
+      notifier.invalidateOtherChanges(before, after, key);
+    }
   };
 
   read.update = (fn: (current: S[K]) => S[K]) => {

@@ -6,7 +6,8 @@
  * found in the LICENSE file at https://angular.dev/license
  */
 
-import {computed, signal} from '@angular/core';
+import {computed, signal, WritableSignal} from '@angular/core';
+import {SIGNAL} from '@angular/core/primitives/signals';
 import {deepSignal} from '../../src/util/deep_signal';
 
 describe('deepSignal', () => {
@@ -77,5 +78,80 @@ describe('deepSignal', () => {
     deep.set('x');
     derived();
     expect(sourceTriggerCount).toBe(2); // Should STILL be 2 if optimization works
+  });
+
+  describe('waking readers', () => {
+    function counted<T>(read: () => T) {
+      let runs = 0;
+      const value = computed(() => {
+        runs++;
+        return read();
+      });
+      return {value, runs: () => runs};
+    }
+
+    it('should only wake the readers of the property that was written', () => {
+      const source = signal({a: '', b: '', c: ''});
+      const a = deepSignal(source, signal('a' as const));
+      const b = deepSignal(source, signal('b' as const));
+      const c = deepSignal(source, signal('c' as const));
+      const readers = [a, b, c].map((deep) => counted(() => deep()));
+      readers.forEach((reader) => reader.value());
+
+      b.set('x');
+      readers.forEach((reader) => reader.value());
+
+      expect(readers.map((reader) => reader.runs())).toEqual([1, 2, 1]);
+      expect(source()).toEqual({a: '', b: 'x', c: ''});
+    });
+
+    it('should wake every reader when the source is written from outside', () => {
+      const source = signal({a: '', b: ''});
+      const a = deepSignal(source, signal('a' as const));
+      const b = deepSignal(source, signal('b' as const));
+      const readers = [a, b].map((deep) => counted(() => deep()));
+      readers.forEach((reader) => reader.value());
+
+      source.set({a: 'x', b: 'y'});
+
+      expect(readers.map((reader) => reader.value())).toEqual(['x', 'y']);
+    });
+
+    it('should see another property that a transforming source changed in the same write', () => {
+      const base = signal({a: '', b: ''});
+      const source = Object.assign(() => base(), {
+        set: (value: {a: string; b: string}) =>
+          base.set(value.a === 'hide' ? {...value, b: 'reset'} : value),
+        update: (fn: (value: {a: string; b: string}) => {a: string; b: string}) =>
+          source.set(fn(base())),
+        asReadonly: () => base.asReadonly(),
+      }) as unknown as WritableSignal<{a: string; b: string}>;
+      (source as any)[SIGNAL] = (base as any)[SIGNAL];
+      const a = deepSignal(source, signal('a' as const));
+      const b = deepSignal(source, signal('b' as const));
+      const reader = counted(() => b());
+      reader.value();
+
+      a.set('hide');
+
+      expect(reader.value()).toBe('reset');
+      expect(b()).toBe('reset');
+    });
+
+    it('should follow a property key signal', () => {
+      const source = signal({a: 'one', b: 'two'});
+      const prop = signal<'a' | 'b'>('a');
+      const deep = deepSignal(source, prop);
+      const reader = counted(() => deep());
+
+      expect(reader.value()).toBe('one');
+
+      prop.set('b');
+      expect(reader.value()).toBe('two');
+
+      deep.set('changed');
+      expect(reader.value()).toBe('changed');
+      expect(source()).toEqual({a: 'one', b: 'changed'});
+    });
   });
 });

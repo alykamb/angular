@@ -22,6 +22,7 @@ import {RuntimeErrorCode} from '../errors';
 import {LogicNode} from '../schema/logic_node';
 import type {FieldPathNode} from '../schema/path_node';
 import {deepSignal} from '../util/deep_signal';
+import {keyNotifierOf} from '../util/key_notifier';
 import {isArray, isObject} from '../util/type_guards';
 import type {FieldAdapter} from './field_adapter';
 import type {FormFieldManager} from './manager';
@@ -286,8 +287,15 @@ export abstract class FieldNodeStructure {
   }
 
   protected createChildrenMap(): Signal<ChildrenData | undefined> {
+    // Recompute the children when the structure of the value may have changed, not on every write
+    // to one of the children, which would wake every child.
+    const notifier = keyNotifierOf(this.value);
     return linkedSignal({
-      source: this.value,
+      source: () => {
+        notifier.subscribe();
+        notifier.structure();
+        return untracked(this.value);
+      },
       computation: (
         value: unknown,
         previous: {source: unknown; value: ChildrenData | undefined} | undefined,
